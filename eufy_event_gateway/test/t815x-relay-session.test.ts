@@ -158,6 +158,9 @@ test("LTE relay endpoint wins on a probe socket, starts media once, and drops la
   }
   assert.ok(f.session.stats.videoOutputFrames > 0);
   assert.equal(f.logs.filter(line => line.includes("stage=first_video_output")).length, 1);
+  const summaries = f.logs.filter(line => line.includes("camera_lte_relay_summary"));
+  assert.equal(summaries.length, 1);
+  assert.match(summaries[0]!, /outcome=lookup_complete path=relay .* rly_rdy=1 /);
   for (const value of ["synthetic", "12345678", cloud.address, remote.address]) assert.equal(f.logs.join("").includes(value), false);
   f.session.close(); await f.session.waitUntilClosed();
   const before = f.sent.length; context.mock.timers.tick(100000);
@@ -174,6 +177,37 @@ test("direct LTE success cancels the competing relay and rejects an unprobed ide
   const before = f.sent.filter(s => [0x6a, 0x70, 0x72, 0x80, 0x83].includes(s.bytes[1]!)).length;
   f.receive(packet(0x21, Buffer.from([0]))); context.mock.timers.tick(5000);
   assert.equal(f.sent.filter(s => [0x6a, 0x70, 0x72, 0x80, 0x83].includes(s.bytes[1]!)).length, before);
+});
+
+test("unanswered hello keeps retrying and RLY_TO refreshes until the unchanged 20s deadline", async context => {
+  // Shape of the 2 December T8151 run: accepted lookup, relay list, no hello ack, repeated RLY_TO, no camera.
+  const f = await fixture(context);
+  const start = f.sent.length;
+  f.receive(packet(0x21, Buffer.from([0]))); f.advance(1000); f.advance(1000); f.advance(1000);
+  const list = Buffer.alloc(20); list[0] = 1;
+  list.writeUInt16BE(2, 4); list.writeUInt16LE(32100, 6);
+  list.set(remote.address.split(".").map(Number).reverse(), 8);
+  f.receive(packet(0x69, list));
+  for (let second = 0; second < 16; second++) {
+    const handle = Buffer.alloc(4); handle.writeUInt32BE(second + 1);
+    f.receive(packet(0x82, Buffer.concat([candidate(0x82).subarray(4, 20), handle])), cloud, f.sockets[1]);
+    f.advance(1000);
+  }
+  context.mock.timers.tick(20000);
+  assert.match((await f.result)?.message ?? "", /lookup timed out/);
+  const sent = f.sent.slice(start);
+  const hellos = sent.filter(s => s.bytes[1] === 0x70).length;
+  assert.ok(hellos > 3 && hellos <= 16, `hello retries stay inside the lookup budget (${hellos})`);
+  const handles = new Set(sent.filter(s => s.bytes[1] === 0x83).map(s => s.bytes.readUInt32BE(4)));
+  assert.ok(handles.size > 1, "later RLY_TO handles are registered after the client path stalls");
+  const summary = f.logs.find(line => line.includes("camera_lte_relay_summary"))!;
+  assert.match(summary, /outcome=closed path=none /);
+  assert.match(summary, / hello_ack=0 /); assert.match(summary, / list_reply=1 /); assert.match(summary, / rly_rdy=0 /);
+  assert.match(summary, / rly_to_new=1 /);
+  for (const value of ["synthetic", "12345678", cloud.address, remote.address]) assert.equal(f.logs.join("").includes(value), false);
+  assert.equal(f.logs.filter(line => line.includes("camera_lte_relay_summary")).length, 1);
+  const before = f.sent.length; context.mock.timers.tick(100000);
+  assert.equal(f.sent.length, before);
 });
 
 test("offline explicit LTE start keeps the original 20s deadline and closes every probe", async context => {
@@ -193,7 +227,9 @@ for (const changes of [
   test(`relay cannot affect another identity/purpose: ${JSON.stringify(changes)}`, async context => {
     const f = await fixture(context, changes);
     assert.equal(f.logs.some(line => line.includes("camera_lte_stage")), false);
+    f.session.close();
+    assert.equal(f.logs.some(line => line.includes("camera_lte_relay_summary")), false);
     assert.ok(f.sent.some(s => s.host === "255.255.255.255"));
-    f.session.close(); assert.match((await f.result)?.message ?? "", /cancelled/);
+    assert.match((await f.result)?.message ?? "", /cancelled/);
   });
 }

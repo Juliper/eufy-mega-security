@@ -65,7 +65,7 @@ If you are new to the project, read [`DEVELOPERS_START_HERE.md`](DEVELOPERS_STAR
 | `src/stream/first-party-ppcs.ts` | Production Eufy PPCS UDP lookup, CAM_CHECK, HomeBase key unwrap, media request, H.264 extraction, and heartbeat. PPCS means Eufy's peer-to-peer camera transport. |
 | `src/stream/pan-tilt-controller.ts` | Directional-control contract and shared acknowledgement, timeout and closure lifecycle. |
 | `src/stream/original-homebase-live.ts` | Selects and builds the older RSA or derived-key live start and stop for T8111 through T8001. Live video is reported working on T8001 only. |
-| `src/stream/t815x-relay.ts` | Timer-free LTE relay negotiation borrowed by an explicit camera session, with bounded stages and endpoint/socket/DID validation. |
+| `src/stream/t815x-relay.ts` | Timer-free LTE relay negotiation borrowed by an explicit camera session, with per-tick bounded stages, RLY_TO refresh, endpoint/socket/DID validation and fixed-name diagnostic counters. |
 | `src/stream/homebase-event-names.ts` | Reads one owner-bound doorbell history page, exposes aggregate diagnostics and privately selects a single name for an exact notification record/path. |
 | `src/stream/homebase-recordings.ts` | Reads owned SoloCam E30 history through HomeBase 3 and verifies bounded saved transfers with per-download recipient keys. |
 | `src/stream/stored-recordings.ts` | Reads standalone SoloCam SD events and finalizes and verifies saved MP4 media. |

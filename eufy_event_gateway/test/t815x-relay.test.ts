@@ -57,10 +57,94 @@ test("only a valid accepted rendezvous request starts the delayed, bounded fallb
   assert.equal(f.sent[0]!.opcode, 0x6a);
   assert.equal(f.sent[0]!.lane, main);
   assert.deepEqual(f.sent[0]!.body, Buffer.concat([did, Buffer.from("synthetic-dsk"), Buffer.alloc(4)]));
-  f.advance(1000); f.advance(1000); f.advance(1000);
-  f.receive(list()); f.advance(100000);
-  assert.equal(f.sent.length, 3);
+  for (let tick = 0; tick < 30; tick++) f.advance(1000);
+  assert.equal(f.sent.length, 16, "one list send per tick, capped inside the 20s lookup budget");
   assert.equal(f.stages.at(-1), "exhausted");
+  f.receive(list()); f.advance(100000);
+  assert.equal(f.sent.length, 16);
+  assert.equal(f.instance.counts.list_sent, 16);
+  assert.equal(f.instance.counts.list_rejected_stage, 1);
+});
+
+test("hello retransmits each tick and accepts a framed RLY_HELLO_ACK of any length from a listed relay", () => {
+  const f = fixture(); f.accepted(); f.receive(list());
+  f.advance(500); f.advance(500);
+  assert.equal(f.sent.filter(p => p.opcode === 0x70).length, 2);
+  f.receive(packet(0x71, Buffer.alloc(4)), other);
+  f.receive(packet(0x71, Buffer.alloc(4)), relay, probe);
+  assert.equal(f.instance.counts.hello_rejected_source, 1);
+  assert.equal(f.instance.counts.hello_rejected_lane, 1);
+  f.receive(packet(0x71, Buffer.alloc(4)), relay);
+  assert.equal(f.sent.at(-1)!.opcode, 0x72);
+  assert.equal(f.instance.counts.hello_ack, 1);
+  f.receive(packet(0x71), relay);
+  assert.equal(f.instance.counts.hello_rejected_stage, 1);
+});
+
+test("RLY_TO keeps working after the client path is exhausted and refreshes with each new handle", () => {
+  const f = fixture(); f.accepted();
+  for (let tick = 0; tick < 30; tick++) f.advance(1000);
+  assert.equal(f.stages.at(-1), "exhausted");
+  const before = f.sent.length;
+  const advertise = (handle: number, lane = probe) => {
+    const body = Buffer.concat([address(allocated), Buffer.alloc(4)]); body.writeUInt32BE(handle, 16);
+    f.receive(packet(0x82, body), server, lane);
+  };
+  advertise(0x0a0b0c0d);
+  const first = f.sent.slice(before);
+  assert.equal(first.length, 4);
+  for (const sent of first) assert.deepEqual(sent.body.subarray(0, 4), Buffer.from([0x0a, 0x0b, 0x0c, 0x0d]));
+  advertise(0x01010101);
+  assert.equal(f.sent.length, before + 4, "a repeat within one second is throttled");
+  assert.equal(f.instance.counts.rly_to_throttled, 1);
+  f.advance(1000); const mid = f.sent.length;
+  advertise(0x01010101);
+  const refresh = f.sent.slice(mid);
+  assert.equal(refresh.length, 4);
+  for (const sent of refresh) {
+    assert.equal(sent.opcode, 0x83); assert.equal(sent.lane, probe); assert.deepEqual(sent.target, allocated);
+    assert.deepEqual(sent.body.subarray(0, 4), Buffer.from([1, 1, 1, 1]));
+  }
+  for (let round = 0; round < 40; round++) { f.advance(1000); advertise(round); }
+  assert.equal(f.instance.counts.rly_to_refresh, 20, "refreshes per endpoint/socket are capped");
+  assert.equal(f.instance.counts.rly_to_new, 1);
+  assert.equal(f.stages.filter(stage => stage === "relay_advertised").length, 1);
+  assert.equal(f.receive(packet(0x84, did), allocated, probe), true);
+  assert.equal(f.instance.counts.rly_rdy, 1);
+});
+
+test("RLY_TO and RLY_RDY rejections are counted by fixed reason", () => {
+  const f = fixture();
+  const advertisement = packet(0x82, Buffer.concat([address(allocated), Buffer.from([1, 2, 3, 4])]));
+  f.receive(advertisement);
+  f.receive(packet(0x21, Buffer.from([0])));
+  f.receive(advertisement, other);
+  f.receive(packet(0x82, Buffer.alloc(3)));
+  for (let i = 0; i < 5; i++) {
+    f.receive(packet(0x82, Buffer.concat([address({ ...relay, port: 33000 + i }), Buffer.alloc(4)])));
+  }
+  f.receive(packet(0x84, Buffer.alloc(20)), allocated);
+  f.receive(packet(0x84, did), other);
+  f.receive(packet(0x84, Buffer.alloc(3)), allocated);
+  const counts = f.instance.counts;
+  assert.equal(counts.rly_to_rejected_unaccepted, 1);
+  assert.equal(counts.rly_to_rejected_source, 1);
+  assert.equal(counts.rly_to_rejected_malformed, 1);
+  assert.equal(counts.rly_to_new, 4);
+  assert.equal(counts.rly_to_rejected_limit, 1);
+  assert.equal(counts.rly_rdy_rejected_did, 1);
+  assert.equal(counts.rly_rdy_rejected_source, 1);
+  assert.equal(counts.rly_rdy_rejected_malformed, 1);
+  assert.ok(counts.unknown_source_replies >= 2);
+});
+
+test("the summary line has fixed counter names and no endpoints, DIDs, handles or keys", () => {
+  const f = fixture(); f.accepted(); f.receive(list());
+  f.receive(packet(0x82, Buffer.concat([address(allocated), Buffer.from([0xde, 0xad, 0xbe, 0xef])])));
+  const line = f.instance.summary();
+  assert.match(line, /^client_stage=hello( [a-z_]+=\d+)+$/);
+  for (const secret of [server.host, relay.host, "synthetic-dsk", "deadbeef", did.toString("hex")]) assert.equal(line.includes(secret), false);
+  assert.match(line, / hello_sent=1 /); assert.match(line, / rly_pkt_sent=4 /); assert.match(line, / list_relays=1 /);
 });
 
 test("relay list, hello, port allocation and request validate stage, sender and lane", () => {

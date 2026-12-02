@@ -1797,6 +1797,7 @@ export class FirstPartyPpcsSession {
   #lteStageAt = 0;
   #ltePath: "none" | "direct" | "relay" = "none";
   #lteMediaAckLogged = false;
+  #lteSummaryLogged = false;
 
   /** Ordered Annex-B video bytes; the session ends this stream when it closes. */
   readonly output = new PassThrough();
@@ -3500,6 +3501,7 @@ export class FirstPartyPpcsSession {
    */
   close(reason: PpcsStreamCloseReason = "client_stop"): void {
     if (this.#closed) return;
+    this.#logLteSummary("closed");
     this.#lteRelay?.close();
     this.#lteResolver?.cancel();
     this.#lteChecks.clear();
@@ -3648,6 +3650,15 @@ export class FirstPartyPpcsSession {
     this.#logLteStage(this.#lteServers.length ? "rendezvous_ready" : "rendezvous_unavailable");
   }
 
+  /** Emit one fixed-name relay counter line per session; no endpoints, DIDs, serials, handles or keys. */
+  #logLteSummary(outcome: "lookup_complete" | "closed"): void {
+    if (!this.#lteRelay || this.#lteSummaryLogged) return;
+    this.#lteSummaryLogged = true;
+    let checkTargets = 0;
+    for (const targets of this.#lteChecks.values()) checkTargets += targets.size;
+    lteLogger.info("camera_lte_relay_summary", `model=${this.#options.cameraModel} outcome=${outcome} path=${this.#ltePath} total_ms=${Math.round(Math.max(0, performance.now() - this.#lteStartedAt))} rendezvous_servers=${this.#lteServers.length} direct_lookup_candidates=${this.stats.directLookupCandidates} alternate_lookup_candidates=${this.stats.alternateLookupCandidates} cam_check_targets=${checkTargets} cam_id=${this.stats.camId} ${this.#lteRelay.summary()}`);
+  }
+
   /** Emit bounded stage names and monotonic durations, never network endpoints or identities. */
   #logLteStage(stage: string): void {
     const at = performance.now();
@@ -3714,7 +3725,7 @@ export class FirstPartyPpcsSession {
       this.#remote = { host: info.address, port: info.port };
       if (this.#lteRelay) {
         this.#ltePath = has(message, RESP.turnServerCamId) ? "relay" : "direct";
-        this.#lteRelay.close(); this.#lteChecks.clear(); this.#logLteStage("lookup_complete");
+        this.#lteRelay.close(); this.#logLteSummary("lookup_complete"); this.#lteChecks.clear(); this.#logLteStage("lookup_complete");
       }
       this.#recordS340MediaStage("peer_selected");
       this.#recordC31ReplayKey();
