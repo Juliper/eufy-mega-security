@@ -121,9 +121,28 @@ preflight read, not a wake command. Actual T8151 inventory values and extra
 server-list fields were unavailable; the relay trial uses PPCS-advertised
 endpoints rather than assuming such inventory fields exist.
 
+### Upstream changes since v0.1.255
+
+The branch was rebased onto v0.1.286. All T8151 hardware results above come
+from the v0.1.255 build; none have been repeated on the new base.
+
+- v0.1.279 (#876, #919) prefers each record's `app_conn` server list and
+  keeps `p2p_conn` only as a fallback. The relay trial resolves its pinned
+  rendezvous hosts from this normalized value, so on the new base the T8151
+  lookup may query a different server list than the failed v0.1.255 attempts.
+  Whether this changes idle-camera lookup is untested.
+- Upstream issue #914 reports the same boundary on another LTE family:
+  a shared-account T86P2/type 111 S330 fails with `stage=lookup`, `cam_id=0`
+  and many direct lookup candidates on 0.1.278 and again on 0.1.282, after
+  the server-list change. The maintainer concluded that change is not a
+  complete fix and is comparing the LTE connection path. This weakens, but
+  does not exclude, camera sleep as the only explanation for the T8151
+  failure. Shared-account and LTE-path causes remain open. T86P2 is outside
+  this branch's relay scope.
+
 ### Hardware acceptance
 
-Rebuild the fork app; its version stays 0.1.255. Close other viewers and the
+Rebuild the fork app; it reports the upstream base version 0.1.286. Close other viewers and the
 eufy app, wait at least five minutes without motion, then open HA live view.
 Measure time to a moving picture, close it, wait again and repeat three times.
 Compare the official app separately using the same guest account, without
