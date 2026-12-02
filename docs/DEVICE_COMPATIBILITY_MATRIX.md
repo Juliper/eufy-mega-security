@@ -47,7 +47,7 @@ serials, credentials, snapshots, and videos stay outside the repository.
 | SoloCam C20 | T8134, type 63 | `unverified` | `confirmed` | `unverified` | `unverified` | Discovery, motion, person, and live video community-confirmed. Battery and event images need separate confirmation. |
 | SoloCam E30 | T8171, type 88 | `unverified` | `partial` | `unverified` | `confirmed` | Standalone discovery, motion and person events, snapshots, H.264 video with AAC, Home Assistant HLS, motion detection, recorded-audio control, AI tracking and preset movement are hardware-confirmed on firmware 1.2.1.6. Fixed live-view quality choices produce 720p, 1080p and 2K video. Automatic quality was restored. Infrared modes are 3 Infrared on, 1 Infrared and 0 Off. Standalone SD event playback through Home Assistant supports audio and silent clips with seeking. Presets preserve saved slots and move during continuous live video. On HomeBase 3, discovery, runtime name refresh, fresh snapshots, live H.264/AAC and infrared writes are verified. Actual Home Assistant HLS delivered 40 seconds of decodable 2K video and audio without integration reload. Restoring automatic infrared required a retry. HomeBase saved event listing, complete H.264/AAC playback and signed Home Assistant playback with seeking are verified. Listing examines the first one hundred station events per day and filters completed clips owned by this camera. HomeBase preset discovery, movement to both saved target scenes and default return are verified while preserving the saved slots during continuous live video. Tracking, motion, quality and recorded-audio controls and other app settings still need gateway hardware tests. |
 | SoloCam S230 / S40 | T8124, type 62 | `unverified` | `confirmed` | `unverified` | `unverified` | Discovery and live video confirmed. Events and fresh snapshots need focused confirmation. |
-| 4G LTE Starlight Camera S230 | T8151, type 110 | `unverified` | `unverified` | `unverified` | `partial` | Reporter confirms admission, Home Assistant entities, motion pushes and battery reads on the t8151-support branch, gateway v0.1.255, shared guest account, German LTE and HA OS/Raspberry Pi 4 aarch64. An awake-camera session delivered H.264 and counted audio frames; presumed-idle attempts fail at PPCS lookup before media start. Person events, snapshots and reliable idle-camera live view remain unverified. Evidence does not cover T8150/T8152/T8153. See the investigation below. |
+| 4G LTE Starlight Camera S230 | T8151, type 110 | `unverified` | `unverified` | `unverified` | `partial` | Reporter confirms admission, Home Assistant entities, motion pushes and battery reads on the t8151-support branch, gateway v0.1.255, shared guest account, German LTE and HA OS/Raspberry Pi 4 aarch64. An awake-camera session delivered H.264 and counted audio frames; presumed-idle attempts fail at PPCS lookup before media start. On the v0.1.286 rebase (2 December 2026) idle live view still failed: the relay trial reached `hello` with no reply and no camera was reached. Person events, snapshots and reliable idle-camera live view remain unverified. Evidence does not cover T8150/T8152/T8153. See the investigation below. |
 | SoloCam S340 | T8170, type 48 | `unverified` | `unverified` | `partial` | `unverified` | T9000 discovery, person events, and retained snapshots confirmed. Live video unresolved. |
 | eufyCam S4 | T8172, type 89 | `unverified` | `confirmed` | `partial` | `unverified` | HomeBase 3 discovery, motion, person and vehicle events, fresh snapshots, and live video confirmed. T9000 media remains blocked at PPCS lookup. |
 | Solar Wall Light Cam S120 | T81A0, type 10005 | `unverified` | `confirmed` | `unverified` | `confirmed` | Discovery, sensors, motion, retained snapshots, and live video confirmed. Fresh capture can still time out. |
@@ -95,10 +95,13 @@ Assistant integration change is needed on this test branch.
 
 The trial pins resolved inventory rendezvous hosts and accepts cloud replies
 only from those endpoints. Three seconds after an accepted request it can
-negotiate a relay list, hello, allocated port and relay request. Each step has
-at most three sends, with four relay destinations. An advertised endpoint gets
-four client registration packets on its originating socket, with at most four
-endpoint/socket registrations. Relay readiness must name the expected DID and
+negotiate a relay list, hello, allocated port and relay request. Each step
+resends once per lookup tick, up to 16 sends, which fits inside the lookup
+deadline, with four relay destinations. Each validated RLY_TO gets four client
+registration packets on its originating socket, with that advertisement's
+handle. There are at most four endpoint/socket registrations, each refreshed at
+most once a second and 20 times in total. Exhausting the list/hello/port/request
+path does not stop RLY_TO handling. Relay readiness must name the expected DID and
 match a negotiated endpoint and socket. Direct replies must come from an
 endpoint probed on that socket. The socket pool selects one winner and closes
 losers; close and timeout retire relay work and pending DNS.
@@ -140,6 +143,38 @@ from the v0.1.255 build; none have been repeated on the new base.
   failure. Shared-account and LTE-path causes remain open. T86P2 is outside
   this branch's relay scope.
 
+### Hardware result on the v0.1.286 rebase (2 December 2026)
+
+Build 91acce8 on the same T8151, eufy app closed and more than five
+minutes idle. Integration and motion-woken live view worked; idle live view did
+not. The stage log showed two `relay_advertised` lines at about 4 s, `hello` at
+4 s and `exhausted` at 8 s. It then closed at the unchanged 20 s lookup
+deadline with `cam_id=0`, 864 direct and 24 alternate (RLY_TO) lookup
+candidates, and no media start. The pasted excerpt did not include
+`lookup_accepted`. The relay list reply was accepted (`hello` is only reached
+that way), but no hello acknowledgement was accepted, and no RLY_RDY arrived for
+the two registrations.
+
+From the code: `exhausted` was the old three-sends-per-step cap, not the
+lookup deadline. It also stopped RLY_TO handling. Apart from the two
+registrations, the 24 relay advertisements were either deduplicated or, after
+8 s, ignored, and the two registrations were never refreshed with later
+handles. The two `relay_advertised` lines are two distinct
+endpoint/socket registrations; the lookup uses up to eight sockets, and
+duplicates of one endpoint/socket are deduplicated. They were not
+double-processed. Compared with the reviewed relay design, which repeats relay
+steps every tick until its connect deadline and answers every RLY_TO, the
+trial now behaves as described above. The hello acknowledgement no longer has
+to be exactly four bytes, because no reviewed reference defines a body for it.
+These are corrections to the trial, not a demonstrated fix.
+
+Both the direct path (864 punch candidates) and the relay path (RLY_RDY only
+after both peers register) need the camera to act on something the rendezvous
+server forwards. A camera that never answers either path is consistent with an
+LTE modem or carrier NAT that cannot be reached while idle. No relay variant can
+fix that without a wake step. No reviewed reference contains a wake command for
+standalone LTE cameras, and none is guessed here.
+
 ### Hardware acceptance
 
 Rebuild the fork app; it reports the upstream base version 0.1.286. Close other viewers and the
@@ -159,12 +194,54 @@ normalized output is not proof of HA decoding. Close should produce `closed`
 and the existing provider `client_stop` outcome after the configured idle grace.
 No startup or still-image refresh should emit LTE stages.
 
+Each explicit LTE attempt also logs one
+`component=ppcs event=camera_lte_relay_summary` line with `outcome`
+(`lookup_complete` or `closed`), `path`, `client_stage` and fixed counters. For
+each relay step it counts sends, accepted replies and rejections by reason
+(`source`, `lane`, `stage`, `malformed`, `did`, `limit`). It also counts
+`rly_to_new`, `rly_to_refresh`, `rly_pkt_sent`, `rly_rdy`,
+`relay_source_replies` (any packet from a listed or advertised relay) and
+`unknown_source_replies`. It has no endpoints, DIDs, serials, handles or keys.
+Read it as follows:
+
+- `list_reply=0`: the rendezvous server did not provide relays.
+- `hello_sent>0 hello_ack=0 hello_rejected_*=0 relay_source_replies=0`: no
+  listed relay answered at all.
+- `hello_rejected_source>0` or `hello_rejected_lane>0`: a reply arrived but
+  failed validation. Report that as a protocol finding.
+- `rly_pkt_sent>0 rly_rdy=0 rly_rdy_rejected_*=0`: the relay never paired us
+  with the camera, which suggests the camera never joined.
+- `cam_id=0` with large `direct_lookup_candidates`: punching produced no camera
+  reply.
+
 `lookup_rejected` or absent acceptance does not establish camera sleep.
 `exhausted` identifies a bounded relay attempt without establishing wake.
 Sleeping-camera reachability, guest permissions, wire reply shapes and latency
 remain unverified. If relay cannot reach the sleeping camera, identifying an
 actual official-app cloud-wake transaction is the next step; no such command
 is guessed by this implementation. Battery and LTE use need hardware checks.
+
+### Evidence that would identify the official app's wake step
+
+Only a comparison with the official app opening the same idle camera can show
+the missing step. Useful evidence would be:
+
+1. Timing and destinations of the official Android app's traffic from the tap
+   on live view until video starts, on an idle camera, captured on the phone
+   with a VPN-based capture app such as PCAPdroid (no root) exported as pcap.
+   HTTPS content stays encrypted, but host names (TLS SNI), the order of HTTPS
+   calls and the plain PPCS UDP packets are visible. A cloud call immediately
+   before PPCS lookup, or a PPCS opcode the gateway never sends, would be the
+   lead.
+2. The same capture on a motion-woken camera, to separate the wake from normal
+   connection setup.
+3. The gateway's `camera_lte_relay_summary` for an idle attempt made shortly
+   before or after, to compare counts.
+
+The raw capture contains the camera DID, the DSK key in plain text, account
+tokens in metadata, and home and carrier IP addresses. Keep it private. Share
+only derived facts such as opcode sequences, host names, timing and payload
+lengths.
 
 ## Doorbells and video locks
 
